@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Get Dithered: dither images and text in your browser</title>
+  <meta name="description" content="Turn images and type into dithered artwork. Everything runs in your browser; nothing is uploaded.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'%3E%3Cpath fill='%2319163f' d='M0 0h4v4H0z'/%3E%3Cpath fill='%23ff5c9d' d='M0 0h1v1H0zM2 0h1v1H2zM1 1h1v1H1zM3 1h1v1H3zM0 2h1v1H0zM2 2h1v1H2zM3 3h1v1H3z'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="css/fonts.css">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <header class="top">
+    <h1><canvas id="wordmark" role="img" aria-label="Get Dithered"></canvas></h1>
+    <div class="top-actions">
+      <button type="button" class="quiet" id="aboutBtn">About this project</button>
+      <button type="button" id="copyBtn">Copy</button>
+      <button type="button" id="svgBtn">Download SVG</button>
+      <button type="button" class="primary" id="pngBtn">Download PNG</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="stage" aria-label="Preview">
+      <div class="viewport" id="viewport">
+        <canvas id="view" role="img" aria-label="Dithered preview"></canvas>
+      </div>
+      <div class="stage-bar">
+        <span id="info"></span>
+        <span id="status" role="status"></span>
+        <button type="button" id="compareBtn" aria-pressed="false">Hold to see original</button>
+      </div>
+    </section>
+
+    <aside class="panel source" aria-label="What to dither">
+      <section>
+        <h2>Image</h2>
+        <button type="button" id="openBtn" class="wide">Open image</button>
+        <input type="file" id="file" accept="image/*" hidden>
+        <p class="hint">Or drop or paste one anywhere. It stays on your device.</p>
+        <div class="row">
+          <label class="check"><input type="checkbox" id="imageOn" checked> Show image</label>
+          <button type="button" class="quiet" id="sampleBtn">Use sample</button>
+        </div>
+        <label class="field">Canvas size
+          <select id="docSize">
+            <option value="image">Match image</option>
+            <option value="1080x1080">Square, 1080 × 1080</option>
+            <option value="1080x1350">Portrait, 1080 × 1350</option>
+            <option value="1080x1920">Story, 1080 × 1920</option>
+            <option value="1600x900">Landscape, 1600 × 900</option>
+          </select>
+        </label>
+      </section>
+
+      <section>
+        <h2>Text</h2>
+        <label class="check"><input type="checkbox" id="textOn" checked> Show text</label>
+        <div id="textControls">
+          <label class="field">Words<textarea id="textValue" rows="3">soft
+edges</textarea></label>
+          <label class="field">Typeface
+            <select id="font">
+              <option value="400|Instrument Serif">Instrument Serif</option>
+              <option value="400|Anton">Anton</option>
+              <option value="600|Instrument Sans">Instrument Sans</option>
+              <option value="700|Pixelify Sans">Pixelify Sans</option>
+              <option value="700|UnifrakturCook">UnifrakturCook</option>
+            </select>
+          </label>
+          <label class="slider">Size <output></output><input type="range" id="textSize" min="5" max="60" value="15"></label>
+          <fieldset class="segmented"><legend>Finish</legend>
+            <label><input type="radio" name="finish" value="solid" checked><span>Solid</span></label>
+            <label><input type="radio" name="finish" value="fade"><span>Fade</span></label>
+            <label><input type="radio" name="finish" value="glow"><span>Glow</span></label>
+            <label><input type="radio" name="finish" value="shadow"><span>Shadow</span></label>
+          </fieldset>
+          <fieldset class="segmented"><legend>Text tone</legend>
+            <label><input type="radio" name="tone" value="light" checked><span>Light</span></label>
+            <label><input type="radio" name="tone" value="dark"><span>Dark</span></label>
+          </fieldset>
+          <label class="slider">Across <output></output><input type="range" id="textX" min="0" max="100" value="50"></label>
+          <label class="slider">Down <output></output><input type="range" id="textY" min="0" max="100" value="22"></label>
+          <p class="hint">You can also drag the text on the preview.</p>
+        </div>
+      </section>
+    </aside>
+
+    <aside class="panel look" aria-label="How it looks">
+      <section>
+        <h2>Pattern</h2>
+        <div class="tiles" id="algorithms" role="radiogroup" aria-label="Dither pattern"></div>
+        <label class="slider">Pixel size <output></output><input type="range" id="pixelSize" min="1" max="16" value="3"></label>
+        <label class="slider">Pattern strength <output></output><input type="range" id="strength" min="0" max="100" value="100"></label>
+        <label class="check" id="serpentineRow"><input type="checkbox" id="serpentine" checked> Alternate scan direction</label>
+      </section>
+
+      <section>
+        <h2>Inks</h2>
+        <div class="inks" id="palettes" role="radiogroup" aria-label="Palette"></div>
+        <div class="row">
+          <label class="colour"><input type="color" id="shadow" value="#19163f"> Shadows</label>
+          <label class="colour"><input type="color" id="highlight" value="#f4f5fa"> Highlights</label>
+        </div>
+      </section>
+
+      <section>
+        <h2>Tone</h2>
+        <label class="slider">Brightness <output></output><input type="range" id="brightness" min="-100" max="100" value="0"></label>
+        <label class="slider">Contrast <output></output><input type="range" id="contrast" min="-100" max="100" value="0"></label>
+        <label class="check"><input type="checkbox" id="invert"> Invert</label>
+        <button type="button" class="wide" id="resetBtn">Reset settings</button>
+      </section>
+    </aside>
+  </main>
+
+  <dialog id="about" aria-labelledby="aboutTitle">
+    <h2 id="aboutTitle">About this project</h2>
+    <p>Get Dithered is a UI/UX portfolio project: a small design tool for turning images and type into limited-colour artwork.</p>
+    <h3>Design decisions</h3>
+    <ul>
+      <li><strong>Choose by seeing.</strong> Each pattern button is a live sample in your current inks, so you don't need to know the algorithm names.</li>
+      <li><strong>Text gets tonal finishes.</strong> Flat black or white type has nothing to dither. Fade, Glow and Shadow give the pattern something to work with.</li>
+      <li><strong>Pixels stay square.</strong> The preview scales in whole screen pixels where it can, which avoids false moiré.</li>
+      <li><strong>Private by default.</strong> There is no server. Your files never leave the browser.</li>
+    </ul>
+    <p><a href="https://github.com/iffhrzl/get-dithered">Source on GitHub</a></p>
+    <form method="dialog"><button class="primary">Close</button></form>
+  </dialog>
+
+  <script src="js/dither.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
