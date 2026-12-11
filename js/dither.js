@@ -1,384 +1,185 @@
-(function () {
+/* Pure dithering engine. No DOM access, so it runs in the browser and in Node tests. */
+(function (root) {
   'use strict';
-  const D = window.Dither;
-  const $ = (id) => document.getElementById(id);
-  const radio = (name) => document.querySelector(`input[name="${name}"]:checked`).value;
 
-  const PALETTES = [
-    { id: 'ink', name: 'Ink on paper', colours: ['#19163f', '#f4f5fa'] },
-    { id: 'mono', name: 'Black and white', colours: ['#000000', '#ffffff'] },
-    { id: 'riso', name: 'Riso blue', colours: ['#2330b8', '#ffd9e6'] },
-    { id: 'night', name: 'Pink at night', colours: ['#1d1446', '#ff7ab0'] },
-    { id: 'pocket', name: 'Pocket green', colours: ['#0f380f', '#306230', '#8bac0f', '#d5e68a'] },
-    { id: 'grey', name: 'Four greys', colours: ['#111111', '#5c5c5c', '#a8a8a8', '#f5f5f5'] },
-    { id: 'press', name: 'Eight-colour press', mode: 'color', colours: ['#000000', '#ffffff', '#00a5e0', '#e5007e', '#ffe000', '#e4312b', '#009a4e', '#2b2e8c'] },
+  // Error-diffusion kernels: [dx, dy, weight], plus the divisor.
+  const KERNELS = {
+    floyd:    { d: 16, k: [[1,0,7],[-1,1,3],[0,1,5],[1,1,1]] },
+    atkinson: { d: 8,  k: [[1,0,1],[2,0,1],[-1,1,1],[0,1,1],[1,1,1],[0,2,1]] },
+    jarvis:   { d: 48, k: [[1,0,7],[2,0,5],[-2,1,3],[-1,1,5],[0,1,7],[1,1,5],[2,1,3],[-2,2,1],[-1,2,3],[0,2,5],[1,2,3],[2,2,1]] },
+    stucki:   { d: 42, k: [[1,0,8],[2,0,4],[-2,1,2],[-1,1,4],[0,1,8],[1,1,4],[2,1,2],[-2,2,1],[-1,2,2],[0,2,4],[1,2,2],[2,2,1]] },
+    sierra:   { d: 4,  k: [[1,0,2],[-1,1,1],[0,1,1]] },
+  };
+
+  function bayer(n) {
+    let m = [[0]];
+    while (m.length < n) {
+      const s = m.length;
+      const next = Array.from({ length: s * 2 }, () => new Array(s * 2));
+      for (let y = 0; y < s; y++) for (let x = 0; x < s; x++) {
+        const v = m[y][x] * 4;
+        next[y][x] = v;
+        next[y][x + s] = v + 2;
+        next[y + s][x] = v + 3;
+        next[y + s][x + s] = v + 1;
+      }
+      m = next;
+    }
+    return m;
+  }
+
+  // Turn a "which cell fills first" score into an evenly spaced threshold matrix.
+  function ranked(n, score) {
+    const cells = [];
+    for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) cells.push({ x, y, s: score(x, y) });
+    cells.sort((a, b) => a.s - b.s || a.y - b.y || a.x - b.x);
+    const m = Array.from({ length: n }, () => new Array(n));
+    cells.forEach((c, i) => { m[c.y][c.x] = i; });
+    return m;
+  }
+
+  const MATRICES = {
+    bayer4: bayer(4),
+    bayer8: bayer(8),
+    halftone: ranked(8, (x, y) => -(Math.cos(Math.PI * (x + y) / 4) + Math.cos(Math.PI * (x - y) / 4))),
+    lines: ranked(6, (x, y) => Math.abs(y - 2.5) + x * 0.001),
+  };
+
+  const ALGORITHMS = [
+    { id: 'floyd', name: 'Floyd–Steinberg' },
+    { id: 'atkinson', name: 'Atkinson' },
+    { id: 'jarvis', name: 'Jarvis' },
+    { id: 'stucki', name: 'Stucki' },
+    { id: 'sierra', name: 'Sierra Lite' },
+    { id: 'bayer4', name: 'Bayer 4×4' },
+    { id: 'bayer8', name: 'Bayer 8×8' },
+    { id: 'halftone', name: 'Halftone dot' },
+    { id: 'lines', name: 'Line screen' },
+    { id: 'noise', name: 'Noise' },
+    { id: 'threshold', name: 'Threshold' },
   ];
 
-  const view = $('view');
-  const viewCtx = view.getContext('2d');
-  const source = document.createElement('canvas');
-  const sourceCtx = source.getContext('2d', { willReadFrequently: true });
-
-  let image = null;        // current picture (canvas or img)
-  let algorithm = 'atkinson';
-  let paletteId = 'ink';   // 'custom' once a colour picker is used
-  let result = null;       // last ImageData, at dither resolution
-  let textBox = null;      // text bounds in dither pixels, for dragging
-  let comparing = false;
-  let queued = false;
-
-  /* A drawn sample, so the tool has something to show with no downloads. */
-  function makeSample() {
-    const c = document.createElement('canvas');
-    c.width = 1200; c.height = 900;
-    const g = c.getContext('2d');
-    const fill = (style, draw) => { g.fillStyle = style; g.beginPath(); draw(); g.fill(); };
-    const linear = (y0, y1, a, b) => { const l = g.createLinearGradient(0, y0, 0, y1); l.addColorStop(0, a); l.addColorStop(1, b); return l; };
-    fill(linear(0, 700, '#121038', '#e8c4d8'), () => g.rect(0, 0, 1200, 700));
-    fill(linear(700, 900, '#8f86ad', '#1c1840'), () => g.rect(0, 700, 1200, 200));
-    const shade = g.createRadialGradient(720, 790, 10, 720, 790, 330);
-    shade.addColorStop(0, 'rgba(10,8,35,.85)'); shade.addColorStop(1, 'rgba(10,8,35,0)');
-    g.save(); g.translate(0, 790); g.scale(1, .25); g.translate(0, -790);
-    fill(shade, () => g.arc(720, 790, 330, 0, Math.PI * 2)); g.restore();
-    const ball = g.createRadialGradient(510, 510, 20, 600, 610, 270);
-    ball.addColorStop(0, '#ffffff'); ball.addColorStop(.35, '#ff9ec2'); ball.addColorStop(.75, '#4b3a9e'); ball.addColorStop(1, '#171240');
-    fill(ball, () => g.arc(600, 600, 205, 0, Math.PI * 2));
-    return c;
+  function hexToRgb(hex) {
+    const n = parseInt(hex.replace('#', ''), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
   }
 
-  function currentPalette() {
-    const preset = PALETTES.find((p) => p.id === paletteId);
-    const colours = preset ? preset.colours : [$('shadow').value, $('highlight').value];
-    return { mode: (preset && preset.mode) || 'tonal', palette: colours.map(D.hexToRgb), hex: colours };
+  // Brightness and contrast are -100..100. Transparent pixels are flattened onto white.
+  function adjust(data, { brightness = 0, contrast = 0, invert = false } = {}) {
+    const c = contrast * 2.55;
+    const f = (259 * (c + 255)) / (255 * (259 - c));
+    const lut = new Uint8ClampedArray(256);
+    for (let i = 0; i < 256; i++) {
+      const v = f * (i - 128) + 128 + brightness * 1.28;
+      lut[i] = invert ? 255 - Math.max(0, Math.min(255, v)) : v;
+    }
+    const out = new Uint8ClampedArray(data.length);
+    for (let i = 0; i < data.length; i += 4) {
+      const a = data[i + 3] / 255;
+      for (let j = 0; j < 3; j++) out[i + j] = lut[Math.round(data[i + j] * a + 255 * (1 - a))];
+      out[i + 3] = 255;
+    }
+    return out;
   }
 
-  function documentSize() {
-    const choice = $('docSize').value;
-    if (choice !== 'image') return choice.split('x').map(Number);
-    const w = image.naturalWidth || image.width, h = image.naturalHeight || image.height;
-    const k = Math.min(1, 1600 / Math.max(w, h));
-    return [Math.round(w * k), Math.round(h * k)];
-  }
+  /*
+   * mode 'tonal': palette is ordered shadows -> highlights and pixels are matched by luminance.
+   * mode 'color': pixels are matched to the closest palette colour.
+   */
+  function dither(data, width, height, opts) {
+    const { algorithm = 'floyd', palette, mode = 'tonal', strength = 1, serpentine = true } = opts;
+    const tonal = mode === 'tonal';
+    const ch = tonal ? 1 : 3;
+    const buf = new Float32Array(width * height * ch);
 
-  function drawText(g, w, h) {
-    textBox = null;
-    const lines = $('textValue').value.split('\n');
-    if (!$('textOn').checked || !lines.join('').trim()) return;
-    const [weight, family] = $('font').value.split('|');
-    const setFont = (px) => { g.font = `${weight} ${px}px "${family}", serif`; };
-    let size = Math.max(4, ($('textSize').value / 100) * Math.min(w, h * 1.2));
-    setFont(size);
-    const widest = () => Math.max(...lines.map((l) => g.measureText(l).width));
-    // Shrink long or many-line text so it never spills off the canvas.
-    const k = Math.min(1, (w * 0.94) / widest(), (h * 0.94) / (size * 1.02 * lines.length));
-    if (k < 1) { size *= k; setFont(size); }
+    for (let p = 0; p < width * height; p++) {
+      const i = p * 4;
+      if (tonal) buf[p] = 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+      else for (let c = 0; c < 3; c++) buf[p * 3 + c] = data[i + c];
+    }
 
-    const lead = size * 1.02;
-    const x = (w * $('textX').value) / 100;
-    const y = (h * $('textY').value) / 100;
-    const top = y - (lead * lines.length) / 2;
-    const width = widest();
-    textBox = { x: x - width / 2, y: top, w: width, h: lead * lines.length };
-
-    const light = radio('tone') === 'light';
-    const solid = light ? '#ffffff' : '#000000';
-    const rgb = light ? '255,255,255' : '0,0,0';
-    const finish = radio('finish');
-    const write = (dx = 0, dy = 0) => lines.forEach((l, i) => g.fillText(l, x + dx, top + lead * (i + 0.5) + dy));
-
-    g.save();
-    g.textAlign = 'center';
-    g.textBaseline = 'middle';
-    g.fillStyle = solid;
-    if (finish === 'fade') {
-      const fade = g.createLinearGradient(0, top, 0, top + textBox.h);
-      fade.addColorStop(0, `rgba(${rgb},1)`);
-      fade.addColorStop(1, `rgba(${rgb},.12)`);
-      g.fillStyle = fade;
-    } else if (finish === 'glow') {
-      g.shadowColor = solid;
-      g.shadowBlur = size * 0.35;
-      write(); write();
-      g.shadowBlur = 0;
-    } else if (finish === 'shadow') {
-      const depth = Math.round(size * 0.22);
-      for (let i = depth; i > 0; i--) {
-        g.fillStyle = light ? `rgba(0,0,0,${0.22 * (1 - i / depth) + 0.04})` : `rgba(255,255,255,${0.3 * (1 - i / depth) + 0.05})`;
-        write(i, i);
+    const levels = palette.length - 1;
+    const step = 255 / levels;
+    const nearest = (p) => {
+      if (tonal) return Math.max(0, Math.min(levels, Math.round(buf[p] / step)));
+      let best = 0, dist = Infinity;
+      const r = buf[p * 3], g = buf[p * 3 + 1], b = buf[p * 3 + 2];
+      for (let i = 0; i < palette.length; i++) {
+        const q = palette[i];
+        const d = 2 * (r - q[0]) ** 2 + 4 * (g - q[1]) ** 2 + 3 * (b - q[2]) ** 2;
+        if (d < dist) { dist = d; best = i; }
       }
-      g.fillStyle = solid;
-    }
-    write();
-    g.restore();
-  }
-
-  function compose() {
-    const [docW, docH] = documentSize();
-    const px = Number($('pixelSize').value);
-    const w = Math.max(1, Math.round(docW / px)), h = Math.max(1, Math.round(docH / px));
-    source.width = w; source.height = h;
-    sourceCtx.fillStyle = '#ffffff';
-    sourceCtx.fillRect(0, 0, w, h);
-    if ($('imageOn').checked) {
-      const iw = image.naturalWidth || image.width, ih = image.naturalHeight || image.height;
-      const k = Math.max(w / iw, h / ih);   // cover the canvas
-      sourceCtx.imageSmoothingQuality = 'high';
-      sourceCtx.drawImage(image, (w - iw * k) / 2, (h - ih * k) / 2, iw * k, ih * k);
-    }
-    drawText(sourceCtx, w, h);
-  }
-
-  const options = () => ({
-    algorithm,
-    ...currentPalette(),
-    strength: $('strength').value / 100,
-    serpentine: $('serpentine').checked,
-  });
-
-  function fitView() {
-    const box = $('viewport').getBoundingClientRect();
-    const fit = Math.min((box.width - 40) / source.width, (box.height - 40) / source.height);
-    if (fit <= 0) return;
-    const dpr = window.devicePixelRatio || 1;
-    const whole = Math.floor(fit * dpr) / dpr;       // each cell = whole screen pixels
-    const crisp = whole > 0 && whole / fit > 0.75;
-    const scale = crisp ? whole : fit;
-    view.style.width = `${source.width * scale}px`;
-    view.style.height = `${source.height * scale}px`;
-    view.classList.toggle('crisp', crisp || fit * dpr >= 1);
-  }
-
-  function paint() {
-    view.width = source.width; view.height = source.height;
-    if (comparing) viewCtx.drawImage(source, 0, 0);
-    else viewCtx.putImageData(result, 0, 0);
-    fitView();
-  }
-
-  function render() {
-    queued = false;
-    compose();
-    const { width: w, height: h } = source;
-    const input = sourceCtx.getImageData(0, 0, w, h).data;
-    const adjusted = D.adjust(input, {
-      brightness: Number($('brightness').value),
-      contrast: Number($('contrast').value),
-      invert: $('invert').checked,
-    });
-    result = new ImageData(D.dither(adjusted, w, h, options()), w, h);
-    paint();
-    const px = Number($('pixelSize').value);
-    $('info').textContent = `Exports at ${w * px} × ${h * px} px`;
-  }
-
-  function update() {
-    document.querySelectorAll('.slider').forEach((el) => {
-      const input = el.querySelector('input');
-      const unit = { pixelSize: ' px', strength: '%', textSize: '%', textX: '%', textY: '%' }[input.id] || '';
-      el.querySelector('output').textContent = input.value + unit;
-    });
-    $('textControls').hidden = !$('textOn').checked;
-    $('serpentineRow').hidden = !D.KERNELS[algorithm];
-    if (!queued) { queued = true; requestAnimationFrame(render); }
-  }
-
-  /* Pattern tiles and wordmark are drawn by the same engine, in the current inks. */
-  function ramp(canvas, w, h, opts, label) {
-    canvas.width = w; canvas.height = h;
-    const g = canvas.getContext('2d', { willReadFrequently: true });
-    const l = g.createLinearGradient(0, 0, w, 0);
-    l.addColorStop(0, '#000'); l.addColorStop(1, '#fff');
-    g.fillStyle = l; g.fillRect(0, 0, w, h);
-    if (label) {
-      g.fillStyle = '#000'; g.fillRect(0, 0, w, h);
-      const fade = g.createLinearGradient(0, 0, w, 0);
-      fade.addColorStop(0, '#fff'); fade.addColorStop(1, '#999');
-      g.fillStyle = fade; g.font = '700 17px "Pixelify Sans", monospace'; g.textBaseline = 'middle';
-      g.fillText(label, 5, h / 2 + 1, w - 10);
-    }
-    const data = D.dither(g.getImageData(0, 0, w, h).data, w, h, opts);
-    g.putImageData(new ImageData(data, w, h), 0, 0);
-  }
-
-  function drawSwatches() {
-    const opts = options();
-    document.querySelectorAll('#algorithms canvas').forEach((c) => ramp(c, 40, 20, { ...opts, algorithm: c.dataset.id, strength: 1 }));
-    // Small lettering turns to mush in many colours, so the wordmark falls back to two inks.
-    const two = opts.mode === 'color' ? { ...opts, mode: 'tonal', palette: PALETTES[0].colours.map(D.hexToRgb) } : opts;
-    ramp($('wordmark'), 116, 20, { ...two, strength: 1 }, 'get dithered');
-  }
-
-  function choice(container, name, value, checked, content, onPick) {
-    const label = document.createElement('label');
-    const input = Object.assign(document.createElement('input'), { type: 'radio', name, value, checked });
-    input.addEventListener('change', onPick);
-    label.append(input, content);
-    container.append(label);
-  }
-
-  D.ALGORITHMS.forEach(({ id, name }) => {
-    const span = document.createElement('span');
-    const canvas = document.createElement('canvas');
-    canvas.dataset.id = id;
-    span.append(canvas, name);
-    choice($('algorithms'), 'algorithm', id, id === algorithm, span, () => { algorithm = id; drawSwatches(); update(); });
-  });
-
-  PALETTES.forEach((p) => {
-    const span = document.createElement('span');
-    span.className = 'chip';
-    const strip = document.createElement('i');
-    p.colours.forEach((c) => { const b = document.createElement('b'); b.style.background = c; strip.append(b); });
-    span.append(strip, p.name);
-    choice($('palettes'), 'palette', p.id, p.id === paletteId, span, () => {
-      paletteId = p.id;
-      if (!p.mode) { $('shadow').value = p.colours[0]; $('highlight').value = p.colours[p.colours.length - 1]; }
-      drawSwatches(); update();
-    });
-  });
-
-  ['shadow', 'highlight'].forEach((id) => $(id).addEventListener('input', () => {
-    paletteId = 'custom';
-    document.querySelectorAll('input[name="palette"]').forEach((i) => { i.checked = false; });
-    drawSwatches(); update();
-  }));
-
-  document.querySelectorAll('.panel input:not([type="file"]):not([type="color"]):not([name="algorithm"]):not([name="palette"]), .panel textarea, .panel select')
-    .forEach((el) => el.addEventListener('input', update));
-  $('font').addEventListener('change', () => {
-    const [weight, family] = $('font').value.split('|');
-    document.fonts.load(`${weight} 40px "${family}"`).then(update, update);
-  });
-
-  /* Loading images */
-  let statusTimer;
-  function say(message) {
-    $('status').textContent = message;
-    clearTimeout(statusTimer);
-    statusTimer = setTimeout(() => { $('status').textContent = ''; }, 4000);
-  }
-
-  function load(file) {
-    if (!file || !file.type.startsWith('image/')) return say('That file isn’t an image. Try a PNG, JPG, GIF or WebP.');
-    const url = URL.createObjectURL(file);
-    const img = new Image();
-    img.onload = () => {
-      URL.revokeObjectURL(url);
-      image = img;
-      $('imageOn').checked = true;
-      $('docSize').value = 'image';
-      update();
+      return best;
     };
-    img.onerror = () => { URL.revokeObjectURL(url); say('This browser couldn’t read that image. Try saving it as PNG or JPG.'); };
-    img.src = url;
+
+    const out = new Uint8ClampedArray(width * height * 4);
+    const kernel = KERNELS[algorithm];
+    const matrix = MATRICES[algorithm];
+    const spread = (tonal ? step : 128) * strength;
+    let seed = 2463534242;
+    const random = () => {            // seeded, so the noise stays still while you edit
+      seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5;
+      return (seed >>> 0) / 4294967296;
+    };
+
+    for (let y = 0; y < height; y++) {
+      const reverse = Boolean(kernel) && serpentine && y % 2 === 1;
+      for (let n = 0; n < width; n++) {
+        const x = reverse ? width - 1 - n : n;
+        const p = y * width + x;
+
+        if (matrix) {
+          const size = matrix.length;
+          const t = (matrix[y % size][x % size] + 0.5) / (size * size) - 0.5;
+          for (let c = 0; c < ch; c++) buf[p * ch + c] += t * spread;
+        } else if (algorithm === 'noise') {
+          const t = random() - 0.5;
+          for (let c = 0; c < ch; c++) buf[p * ch + c] += t * spread;
+        }
+
+        const index = nearest(p);
+        const colour = palette[index];
+        out[p * 4] = colour[0]; out[p * 4 + 1] = colour[1]; out[p * 4 + 2] = colour[2]; out[p * 4 + 3] = 255;
+
+        if (!kernel) continue;
+        for (let c = 0; c < ch; c++) {
+          const target = tonal ? index * step : colour[c];
+          const value = Math.max(0, Math.min(255, buf[p * ch + c]));
+          const error = (value - target) * strength;
+          for (const [dx, dy, w] of kernel.k) {
+            const nx = x + (reverse ? -dx : dx), ny = y + dy;
+            if (nx >= 0 && nx < width && ny < height) buf[(ny * width + nx) * ch + c] += (error * w) / kernel.d;
+          }
+        }
+      }
+    }
+    return out;
   }
 
-  $('openBtn').addEventListener('click', () => $('file').click());
-  $('file').addEventListener('change', (e) => { if (e.target.files[0]) load(e.target.files[0]); e.target.value = ''; });
-  $('sampleBtn').addEventListener('click', () => { image = makeSample(); $('imageOn').checked = true; update(); });
-  window.addEventListener('dragover', (e) => { e.preventDefault(); document.body.classList.add('dropping'); });
-  window.addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.classList.remove('dropping'); });
-  window.addEventListener('drop', (e) => {
-    e.preventDefault();
-    document.body.classList.remove('dropping');
-    if (e.dataTransfer.files[0]) load(e.dataTransfer.files[0]);
-  });
-  window.addEventListener('paste', (e) => {
-    const item = [...e.clipboardData.items].find((i) => i.type.startsWith('image/'));
-    if (item) { e.preventDefault(); load(item.getAsFile()); }
-  });
-
-  /* Drag the text on the preview */
-  let grab = null;
-  const point = (e) => {
-    const r = view.getBoundingClientRect();
-    return { x: ((e.clientX - r.left) / r.width) * source.width, y: ((e.clientY - r.top) / r.height) * source.height };
-  };
-  const onText = (p) => textBox && p.x >= textBox.x && p.x <= textBox.x + textBox.w && p.y >= textBox.y && p.y <= textBox.y + textBox.h;
-  view.addEventListener('pointerdown', (e) => {
-    const p = point(e);
-    if (!onText(p)) return;
-    grab = { dx: (source.width * $('textX').value) / 100 - p.x, dy: (source.height * $('textY').value) / 100 - p.y };
-    view.setPointerCapture(e.pointerId);
-    view.classList.add('dragging');
-  });
-  view.addEventListener('pointermove', (e) => {
-    const p = point(e);
-    view.classList.toggle('over-text', Boolean(onText(p)));
-    if (!grab) return;
-    $('textX').value = Math.round(((p.x + grab.dx) / source.width) * 100);
-    $('textY').value = Math.round(((p.y + grab.dy) / source.height) * 100);
-    update();
-  });
-  ['pointerup', 'pointercancel'].forEach((t) => view.addEventListener(t, () => { grab = null; view.classList.remove('dragging'); }));
-
-  /* Compare with the original */
-  function compare(on) {
-    if (comparing === on || !result) return;
-    comparing = on;
-    $('compareBtn').setAttribute('aria-pressed', String(on));
-    paint();
+  // One <path> per colour, made of horizontal runs, to keep SVG files small.
+  function toSvg(data, width, height, scale) {
+    const paths = new Map();
+    for (let y = 0; y < height; y++) {
+      let x = 0;
+      while (x < width) {
+        const i = (y * width + x) * 4;
+        let end = x + 1;
+        while (end < width) {
+          const j = (y * width + end) * 4;
+          if (data[j] !== data[i] || data[j + 1] !== data[i + 1] || data[j + 2] !== data[i + 2]) break;
+          end++;
+        }
+        const hex = '#' + [data[i], data[i + 1], data[i + 2]].map((v) => v.toString(16).padStart(2, '0')).join('');
+        if (!paths.has(hex)) paths.set(hex, []);
+        paths.get(hex).push(`M${x} ${y}h${end - x}v1h${x - end}z`);
+        x = end;
+      }
+    }
+    const body = [...paths].map(([fill, d]) => `<path fill="${fill}" d="${d.join('')}"/>`).join('');
+    return `<svg xmlns="http://www.w3.org/2000/svg" width="${width * scale}" height="${height * scale}" viewBox="0 0 ${width} ${height}" shape-rendering="crispEdges">${body}</svg>`;
   }
-  const compareBtn = $('compareBtn');
-  compareBtn.addEventListener('pointerdown', () => compare(true));
-  ['pointerup', 'pointerleave', 'pointercancel', 'blur'].forEach((t) => compareBtn.addEventListener(t, () => compare(false)));
-  compareBtn.addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); compare(true); } });
-  compareBtn.addEventListener('keyup', () => compare(false));
-  compareBtn.addEventListener('contextmenu', (e) => e.preventDefault());
 
-  /* Export */
-  function exportCanvas() {
-    const px = Number($('pixelSize').value);
-    const small = document.createElement('canvas');
-    small.width = result.width; small.height = result.height;
-    small.getContext('2d').putImageData(result, 0, 0);
-    const big = document.createElement('canvas');
-    big.width = result.width * px; big.height = result.height * px;
-    const g = big.getContext('2d');
-    g.imageSmoothingEnabled = false;
-    g.drawImage(small, 0, 0, big.width, big.height);
-    return big;
-  }
-  const pngBlob = () => new Promise((resolve, reject) => exportCanvas().toBlob((b) => (b ? resolve(b) : reject(new Error('no blob'))), 'image/png'));
-  function download(blob, name) {
-    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: name });
-    document.body.append(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  }
-  $('pngBtn').addEventListener('click', async () => {
-    try { download(await pngBlob(), 'get-dithered.png'); say('PNG downloaded'); }
-    catch { say('Couldn’t make the PNG. Try a larger pixel size.'); }
-  });
-  $('svgBtn').addEventListener('click', () => {
-    if (result.width * result.height > 400000) return say('Too detailed for SVG. Increase the pixel size, then try again.');
-    const svg = D.toSvg(result.data, result.width, result.height, Number($('pixelSize').value));
-    download(new Blob([svg], { type: 'image/svg+xml' }), 'get-dithered.svg');
-    say('SVG downloaded');
-  });
-  $('copyBtn').addEventListener('click', async () => {
-    try {
-      await navigator.clipboard.write([new ClipboardItem({ 'image/png': pngBlob() })]);
-      say('Copied');
-    } catch { say('This browser blocked copying. Use Download PNG instead.'); }
-  });
-
-  $('resetBtn').addEventListener('click', () => {
-    document.querySelectorAll('.look input[type="range"], .look input[type="checkbox"]').forEach((i) => {
-      if (i.type === 'range') i.value = i.defaultValue; else i.checked = i.defaultChecked;
-    });
-    document.querySelector('input[name="algorithm"][value="atkinson"]').click();
-    document.querySelector('input[name="palette"][value="ink"]').click();
-    update();
-    say('Settings reset. Your image and text are unchanged.');
-  });
-  $('aboutBtn').addEventListener('click', () => $('about').showModal());
-
-  new ResizeObserver(() => { if (result) fitView(); }).observe($('viewport'));
-
-  image = makeSample();
-  update();
-  drawSwatches();
-  // Redraw once web fonts are ready, since canvas doesn't wait for them.
-  Promise.all(['400 40px "Instrument Serif"', '700 17px "Pixelify Sans"'].map((f) => document.fonts.load(f)))
-    .then(() => { drawSwatches(); update(); });
-})();
+  const api = { ALGORITHMS, MATRICES, KERNELS, hexToRgb, adjust, dither, toSvg };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.Dither = api;
+})(typeof window !== 'undefined' ? window : globalThis);
