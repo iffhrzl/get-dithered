@@ -161,3 +161,18 @@ main { gap: 18px; padding: 18px; align-items: start; }
 .panel .statusbar { margin-top: auto; padding: 4px 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; background: #0e1116; position: sticky; bottom: 0; }
 .stage-bar { border-top: 1px solid var(--line); background: #0e1116; }
 @media (max-width: 900px) { .panel { display: block; } }
+
+/* footer */
+.site-foot { position: relative; z-index: 1; display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 16px; border-top: 1px solid var(--line); background: rgba(12,14,18,.96); font-size: 11px; color: var(--muted); white-space: nowrap; }
+.site-foot a { color: var(--ink); text-decoration: none; }
+.site-foot a:hover { color: var(--blue); text-decoration: underline; text-underline-offset: 3px; }
+.site-foot nav { display: flex; gap: 14px; }
+@media (max-width: 900px) { .site-foot { font-size: 10px; gap: 8px; padding: 6px 10px; } .site-foot nav { gap: 8px; } }
+@media (max-width: 900px) {
+  main { display: flex; flex-direction: column; gap: 12px; padding: 10px; }
+  .stage { position: sticky; top: 0; height: 52vh; height: 52dvh; z-index: 2; }
+  .source, .look { width: 100%; }
+  .site-foot { font-size: 9px; gap: 6px; padding: 6px 8px; }
+  .site-foot nav { gap: 6px; }
+}
+@media (max-width: 900px) { .stage { background: #0a0c10; } }
