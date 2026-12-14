@@ -28,11 +28,11 @@
     g.font = '12px "Departure Mono", ui-monospace, monospace'; g.textBaseline = 'top';
     for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) {
       const i = y * cols + x; let a = 0;
-      if (mode === 'drift') { if (ph[i] < 0) continue; a = 0.55 * Math.sin(Math.PI * ph[i]); }
+      if (mode === 'drift') { if (ph[i] < 0) continue; a = 0.7 * Math.sin(Math.PI * ph[i]); }
       else if (mode === 'rain') { const d = (drops[x] - y + rows) % rows; a = d < 1 ? 0.8 : d < 12 ? 0.4 * (1 - d / 12) : 0; }
       else { const v = Math.sin(x * 0.18 + t) + Math.sin(y * 0.24 - t * 0.8) + Math.sin((x + y) * 0.1 + t * 0.5); a = 0.03 + 0.22 * (v + 3) / 6; }
       if (a < 0.02) continue;
-      g.fillStyle = 'rgba(174,208,255,' + a.toFixed(3) + ')';
+      g.fillStyle = 'rgba(51,64,214,' + a.toFixed(3) + ')';
       g.fillText(ch[i], x * cw + 3, y * chh + 3);
     }
   }
