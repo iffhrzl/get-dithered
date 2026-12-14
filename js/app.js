@@ -204,7 +204,7 @@
     const opts = options();
     document.querySelectorAll('#algorithms canvas').forEach((c) => ramp(c, 40, 20, { ...opts, algorithm: c.dataset.id, strength: 1 }));
     // Small lettering turns to mush in many colours, so the wordmark falls back to two inks.
-    const two = opts.mode === 'color' ? { ...opts, mode: 'tonal', palette: PALETTES[0].colours.map(D.hexToRgb) } : opts;
+    const two = { ...opts, mode: 'tonal', palette: ['#0c0e12', '#aed0ff'].map(D.hexToRgb) };
     ramp($('wordmark'), 116, 20, { ...two, strength: 1 }, 'get dithered');
   }
 
